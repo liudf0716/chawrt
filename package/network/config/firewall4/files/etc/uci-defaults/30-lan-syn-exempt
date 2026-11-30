@@ -3,8 +3,9 @@
 # bulk client onboarding (portal, DHCP+DNS bursts) is not throttled at
 # 25 new SYNs/s.  WAN-side SYN-flood protection stays untouched.
 
-[ "$(uci -q get firewall.@defaults[0].synflood_protect)" = "1" ] || \
-[ "$(uci -q get firewall.@defaults[0].syn_flood)" = "1" ] || exit 0
+synflood=$(uci -q get firewall.@defaults[0].synflood_protect)
+[ -n "$synflood" ] || synflood=$(uci -q get firewall.@defaults[0].syn_flood)
+[ "$synflood" = "1" ] || exit 0
 uci -q get firewall.lan_syn_exempt >/dev/null && exit 0
 
 uci -q add firewall include >/dev/null || exit 0
