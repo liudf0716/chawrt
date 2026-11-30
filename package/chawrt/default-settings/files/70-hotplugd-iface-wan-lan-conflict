@@ -10,23 +10,185 @@ log_message() {
     logger -t "$LOGGER_TAG" -p notice "$1"
 }
 
-calculate_network_address() {
-    local ip=$1
-    local mask=$2
-
-    # Convert IP and Mask to integer form
-    local ip_int
-    local mask_int
-    local network_int
-
-    ip_int=$(echo "$ip" | awk -F'.' '{print ($1 * 16777216) + ($2 * 65536) + ($3 * 256) + $4}')
-    mask_int=$(echo "$mask" | awk -F'.' '{print ($1 * 16777216) + ($2 * 65536) + ($3 * 256) + $4}')
-    network_int=$((ip_int & mask_int))
-
-    # Convert back the network address to dotted decimal format
-    echo "$((network_int >> 24 & 255)).$((network_int >> 16 & 255)).$((network_int >> 8 & 255)).$((network_int & 255))"
+json_escape() {
+    printf '%sX' "$1" | awk '
+        { s = (NR > 1 ? s "\n" : "") $0 }
+        END {
+            s = substr(s, 1, length(s) - 1)
+            bs = sprintf("%c", 92)
+            dq = sprintf("%c", 34)
+            out = ""
+            for (k = 1; k <= length(s); k++) {
+                ch = substr(s, k, 1)
+                if (ch == bs) out = out bs bs
+                else if (ch == dq) out = out bs dq
+                else if (ch == "\b") out = out bs "b"
+                else if (ch == "\f") out = out bs "f"
+                else if (ch == "\n") out = out bs "n"
+                else if (ch == "\r") out = out bs "r"
+                else if (ch == "\t") out = out bs "t"
+                else out = out ch
+            }
+            for (i = 1; i <= 31; i++) {
+                c = sprintf("%c", i)
+                rep = sprintf("%cu%04x", 92, i)
+                while ((p = index(out, c)) > 0) {
+                    out = substr(out, 1, p - 1) rep substr(out, p + 1)
+                }
+            }
+            printf "%s", out
+        }
+    '
 }
 
+is_valid_ipv4() {
+    local ip="$1"
+    local o1 o2 o3 o4 extra oct
+    case "$ip" in
+        *.*.*.*) ;;
+        *) return 1 ;;
+    esac
+    IFS=. read -r o1 o2 o3 o4 extra <<EOF
+$ip
+EOF
+    [ -z "$extra" ] || return 1
+    for oct in "$o1" "$o2" "$o3" "$o4"; do
+        case "$oct" in
+            ''|*[!0-9]*|0[0-9]*) return 1 ;;
+        esac
+        [ "$oct" -le 255 ] || return 1
+    done
+    return 0
+}
+
+prefix_to_netmask() {
+    local p="$1"
+    local rem oct out="" i=1
+    case "$p" in
+        ''|*[!0-9]*|0[0-9]*) return 1 ;;
+    esac
+    [ "$p" -ge 1 ] && [ "$p" -le 30 ] || return 1
+    rem="$p"
+    while [ "$i" -le 4 ]; do
+        if [ "$rem" -ge 8 ]; then
+            oct=255
+            rem=$((rem - 8))
+        elif [ "$rem" -gt 0 ]; then
+            oct=$((256 - (1 << (8 - rem))))
+            rem=0
+        else
+            oct=0
+        fi
+        out="${out:+${out}.}${oct}"
+        i=$((i + 1))
+    done
+    printf '%s\n' "$out"
+}
+
+is_valid_netmask() {
+    local mask="$1"
+    local o1 o2 o3 o4 oct seen_zero=0
+    is_valid_ipv4 "$mask" || return 1
+    case "$mask" in
+        0.0.0.0|255.255.255.254|255.255.255.255) return 1 ;;
+    esac
+    IFS=. read -r o1 o2 o3 o4 <<EOF
+$mask
+EOF
+    for oct in "$o1" "$o2" "$o3" "$o4"; do
+        if [ "$seen_zero" -eq 1 ]; then
+            [ "$oct" -eq 0 ] || return 1
+        else
+            case "$oct" in
+                255) ;;
+                254|252|248|240|224|192|128|0) seen_zero=1 ;;
+                *) return 1 ;;
+            esac
+        fi
+    done
+    return 0
+}
+
+calculate_network_address() {
+    local ip="$1"
+    local mask="$2"
+    local i1 i2 i3 i4 m1 m2 m3 m4
+
+    IFS=. read -r i1 i2 i3 i4 <<EOF
+$ip
+EOF
+    IFS=. read -r m1 m2 m3 m4 <<EOF
+$mask
+EOF
+    printf '%s.%s.%s.%s\n' "$((i1 & m1))" "$((i2 & m2))" "$((i3 & m3))" "$((i4 & m4))"
+}
+
+next_lan_ipv4() {
+    local ip="$1"
+    local mask="$2"
+    local o1 o2 o3 o4 m1 m2 m3 m4
+
+    IFS=. read -r o1 o2 o3 o4 <<EOF
+$ip
+EOF
+    IFS=. read -r m1 m2 m3 m4 <<EOF
+$mask
+EOF
+
+    if [ "$o1" -eq 192 ] && [ "$o2" -eq 168 ]; then
+        if [ "$m3" -gt 0 ]; then
+            o3=$(( (o3 + 256 - m3) % 256 ))
+        elif [ "$m2" -ge 240 ]; then
+            o1=172
+            o2=16
+        else
+            o1=10
+            o2=0
+        fi
+    elif [ "$o1" -eq 172 ] && [ "$o2" -ge 16 ] && [ "$o2" -le 31 ]; then
+        if [ "$m3" -gt 0 ]; then
+            o3=$((o3 + 256 - m3))
+            if [ "$o3" -gt 255 ]; then
+                o3=$((o3 % 256))
+                o2=$((16 + ((o2 - 15) % 16)))
+            fi
+        elif [ "$m2" -gt 240 ]; then
+            o2=$((16 + ((o2 - 16 + 256 - m2) % 16)))
+        else
+            o1=10
+            o2=0
+        fi
+    elif [ "$o1" -eq 10 ]; then
+        if [ "$m3" -gt 0 ]; then
+            o3=$((o3 + 256 - m3))
+            if [ "$o3" -gt 255 ]; then
+                o3=$((o3 % 256))
+                o2=$(( (o2 + 1) % 256 ))
+            fi
+        elif [ "$m2" -gt 0 ]; then
+            o2=$(( (o2 + 256 - m2) % 256 ))
+        else
+            o1=192
+            o2=168
+        fi
+    else
+        if [ "$m3" -gt 0 ]; then
+            o3=$((o3 + 256 - m3))
+            if [ "$o3" -gt 255 ]; then
+                o3=$((o3 % 256))
+                o2=$(( (o2 + 1) % 256 ))
+            fi
+        elif [ "$m2" -gt 0 ]; then
+            o2=$(( (o2 + 256 - m2) % 256 ))
+        else
+            o1=$(( (o1 + 256 - m1) % 224 ))
+            [ "$o1" -eq 0 ] && o1=10
+            [ "$o1" -eq 127 ] && o1=172
+        fi
+    fi
+
+    printf '%s.%s.%s.%s\n' "$o1" "$o2" "$o3" "$o4"
+}
 
 if [ "$INTERFACE" != "$WAN_INTERFACE" ] || [ "$ACTION" != "ifup" ]; then
     exit 0
@@ -34,31 +196,80 @@ fi
 
 if [ -f "$WDCTLX" ] && [ -x "$WDCTLX" ]; then
     log_message "WDCTLX found use it to handle hotplug"
-    "$WDCTLX" hotplugin '{"interface":"'"$INTERFACE"'","action":"'"$ACTION"'","device":"'"$DEVICE"'"}'
+    "$WDCTLX" hotplugin "$(printf '{"interface":"%s","action":"%s","device":"%s"}' \
+        "$(json_escape "$INTERFACE")" "$(json_escape "$ACTION")" "$(json_escape "$DEVICE")")"
     exit 0
 fi
 
-. /lib/functions/network.sh
+[ -r /lib/functions/network.sh ] && . /lib/functions/network.sh
 
 wan_proto=$(uci -q get network.wan.proto)
 lan_proto=$(uci -q get network.lan.proto)
 
 if [ "$wan_proto" = "dhcp" ] && [ "$lan_proto" = "static" ]; then
-    network_get_ipaddr wan_ipv4 "$WAN_INTERFACE" || exit 0
-    lan_ipv4=$(uci -q get network.lan.ipaddr)
+    wan_ipv4=""
+    wan_device=""
+    if command -v network_flush_cache >/dev/null 2>&1; then
+        network_flush_cache
+    fi
+    if command -v network_get_ipaddr >/dev/null 2>&1; then
+        network_get_ipaddr wan_ipv4 "$WAN_INTERFACE" || wan_ipv4=""
+    fi
+    if [ -z "$wan_ipv4" ]; then
+        if command -v network_get_device >/dev/null 2>&1; then
+            network_get_device wan_device "$WAN_INTERFACE" || wan_device=""
+        fi
+        [ -z "$wan_device" ] && wan_device=$(uci -q get network.wan.device)
+        [ -z "$wan_device" ] && wan_device=$(uci -q get network.wan.ifname)
+        [ -z "$wan_device" ] && wan_device="$DEVICE"
+        if [ -n "$wan_device" ] && command -v ip >/dev/null 2>&1; then
+            wan_ipv4=$(ip -4 addr show dev "$wan_device" 2>/dev/null | awk '/inet / {for (i = 1; i <= NF; i++) if ($i == "inet") {split($(i + 1), a, "/"); print a[1]; exit}}')
+        fi
+        if [ -z "$wan_ipv4" ] && [ -n "$wan_device" ] && command -v ifconfig >/dev/null 2>&1; then
+            wan_ipv4=$(LC_ALL=C ifconfig "$wan_device" 2>/dev/null | awk '/inet / {sub(/^addr:/, "", $2); print $2; exit}')
+        fi
+    fi
+
+    lan_ip_raw=$(uci -q get network.lan.ipaddr)
     lan_ipv4_mask=$(uci -q get network.lan.netmask)
-    [ -n "$wan_ipv4" ] && [ -n "$lan_ipv4" ] && [ -n "$lan_ipv4_mask" ] || exit 0
+    lan_use_cidr=0
+    lan_cidr_prefix=""
+    case "$lan_ip_raw" in
+        *[[:space:]]*)
+            exit 0
+            ;;
+        */*)
+            lan_ipv4="${lan_ip_raw%%/*}"
+            lan_cidr_prefix="${lan_ip_raw#*/}"
+            cidr_mask=$(prefix_to_netmask "$lan_cidr_prefix") || exit 0
+            lan_use_cidr=1
+            [ -n "$lan_ipv4_mask" ] || lan_ipv4_mask="$cidr_mask"
+            ;;
+        *)
+            lan_ipv4="$lan_ip_raw"
+            ;;
+    esac
+
+    if ! is_valid_ipv4 "$wan_ipv4" || ! is_valid_ipv4 "$lan_ipv4" || ! is_valid_netmask "$lan_ipv4_mask"; then
+        exit 0
+    fi
+
     wan_ipv4_network=$(calculate_network_address "$wan_ipv4" "$lan_ipv4_mask")
     lan_ipv4_network=$(calculate_network_address "$lan_ipv4" "$lan_ipv4_mask")
     if [ "$wan_ipv4_network" = "$lan_ipv4_network" ]; then
         log_message "WAN interface IP $wan_ipv4 is in the same subnet as LAN interface IP $lan_ipv4"
-        IFS=. read -r o1 o2 o3 o4 <<EOF
-$lan_ipv4
-EOF
-        o3=$(( (o3 + 1) % 256 ))
-        new_lan_ipv4_network="${o1}.${o2}.${o3}.${o4}"
-        log_message "Changing LAN interface IP to $new_lan_ipv4_network"
-        uci set network.lan.ipaddr="$new_lan_ipv4_network"
+        new_lan_ipv4_network=$(next_lan_ipv4 "$lan_ipv4" "$lan_ipv4_mask")
+        if [ "$(calculate_network_address "$new_lan_ipv4_network" "$lan_ipv4_mask")" = "$wan_ipv4_network" ]; then
+            log_message "Unable to find non-conflicting LAN subnet for $lan_ipv4/$lan_ipv4_mask"
+            exit 0
+        fi
+        if [ "$lan_use_cidr" -eq 1 ]; then
+            new_lan_uci="${new_lan_ipv4_network}/${lan_cidr_prefix}"
+        else
+            new_lan_uci="$new_lan_ipv4_network"
+        fi
+        log_message "Changing LAN interface IP to $new_lan_uci"
+        uci set network.lan.ipaddr="$new_lan_uci"
         uci commit network
 
         reboot

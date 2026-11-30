@@ -11,24 +11,42 @@ log_message() {
 }
 
 get_wireless_config() {
+    local uci_output
     uci_output=$(uci -q show wireless)
     if [ -z "$uci_output" ]; then
         log_message "Wireless configuration not found"
         return 1
     fi
-    echo "$uci_output"
+    printf '%s\n' "$uci_output"
 }
 
 is_apfree_wifidog_installed() {
-    [ -x /usr/bin/wifidogx ] && return 0 || return 1
+    [ -x /usr/bin/wifidogx ]
 }
 
-get_wwan_interface_name() {
-    echo "$1" | grep -E 'network=.*wwan' | cut -d '.' -f 2 | sed 's/=.*//'
+get_wwan_interface_names() {
+    printf '%s\n' "$1" | awk -F '.' -v target="$WWAN_INTERFACE" '
+        BEGIN {
+            sq = sprintf("%c", 39)
+            dq = sprintf("%c", 34)
+        }
+        NF == 3 && $1 == "wireless" && $3 ~ /^network=/ {
+            val = substr($3, 9)
+            gsub(sq, " ", val)
+            gsub(dq, " ", val)
+            n = split(val, toks, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                if (toks[i] == target) {
+                    if (!seen[$2]++) print $2
+                    break
+                }
+            }
+        }
+    '
 }
 
 is_wwan_up() {
-    [ "$(ubus call network.interface.wwan status | jsonfilter -e '@["up"]')" = "true" ]
+    [ "$(ubus call "network.interface.${WWAN_INTERFACE}" status 2>/dev/null | jsonfilter -e '@["up"]' 2>/dev/null)" = "true" ]
 }
 
 update_wifidogx_interface() {
@@ -43,50 +61,55 @@ update_wifidogx_interface() {
         return 1
     fi
 
+    uci -q get wifidogx.common >/dev/null 2>&1 || return 0
+
     log_message "Updating wifidogx configuration with external interface $interface"
     uci set wifidogx.common.external_interface="$interface"
     uci commit wifidogx
-    /etc/init.d/wifidogx reload
+    [ -x /etc/init.d/wifidogx ] && /etc/init.d/wifidogx reload >/dev/null 2>&1 || true
 }
 
 set_wireless_client_state() {
     local state="$1"
-    local uci_output
+    local uci_output wwan_ifaces wwan_iface
     uci_output=$(get_wireless_config) || return 0
-    
+
     log_message "Wireless STA client interface state: $state"
 
-    [ -n "$(uci -q get network.wwan)" ] || {
+    [ -n "$(uci -q get "network.${WWAN_INTERFACE}")" ] || {
         log_message "WWAN interface not found"
         return 0
     }
 
-    local wwan_iface=$(get_wwan_interface_name "$uci_output")
-    if [ -z "$wwan_iface" ]; then
+    wwan_ifaces=$(get_wwan_interface_names "$uci_output")
+    if [ -z "$wwan_ifaces" ]; then
         log_message "Wireless STA client interface not found"
         return 0
     fi
 
-    log_message "$([ "$state" = "1" ] && echo "Dis" || echo "En")abling wireless STA client interface $wwan_iface"
-    uci set wireless.$wwan_iface.disabled=$state
+    while IFS= read -r wwan_iface; do
+        [ -n "$wwan_iface" ] || continue
+        log_message "$([ "$state" = "1" ] && echo "Dis" || echo "En")abling wireless STA client interface $wwan_iface"
+        uci set "wireless.${wwan_iface}.disabled=$state"
+    done <<EOF
+$wwan_ifaces
+EOF
     uci commit wireless
-    update_wifidogx_interface $([ "$state" = "1" ] && echo "wan" || echo "wwan")
-    wifi
+    update_wifidogx_interface "$([ "$state" = "1" ] && echo "$WAN_INTERFACE" || echo "$WWAN_INTERFACE")" || true
+    command -v wifi >/dev/null 2>&1 && wifi >/dev/null 2>&1 || true
 }
 
 log_message "apcli event: $ACTION $INTERFACE"
-[ "$INTERFACE" = "$WAN_INTERFACE" ] && {
+if [ "$INTERFACE" = "$WAN_INTERFACE" ]; then
     # Main logic
     case "$ACTION" in
-        'ifup') 
-            log_message "WAN interface $INTERFACE is up"  
+        'ifup')
+            log_message "WAN interface $INTERFACE is up"
             set_wireless_client_state 1
             ;;
-        'ifdown') 
+        'ifdown')
             log_message "WAN interface $INTERFACE is down"
             set_wireless_client_state 0
             ;;
     esac
-}
-
-
+fi
