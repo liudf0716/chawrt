@@ -22,9 +22,13 @@ configure_system() {
 		set system.@system[0].hostname="${HOSTNAME}"
 		set system.@system[0].timezone="${TIMEZONE}"
 		set system.@system[0].zonename="${ZONENAME}"
-		set system.@system[0].langue="zh_cn"
 		
 		delete system.ntp.server
+EOF
+
+	[ -f /etc/config/luci ] && uci -q batch <<-EOF
+		set luci.main.lang="zh_cn"
+		commit luci
 EOF
 
 	# Add NTP servers
@@ -82,7 +86,7 @@ configure_firewall() {
 		set firewall.@rule[-1].target="ACCEPT"
 		
 		commit firewall
-EOF	
+EOF
 }
 
 # Configure network settings
@@ -106,25 +110,36 @@ configure_shinit() {
 add_wifi_ssid() {
 	[ -f /etc/config/wireless ] || return
 
-	uci -q batch <<-EOF
-		add wireless wifi-iface
-		set wireless.@wifi-iface[-1].device='radio0'
-		set wireless.@wifi-iface[-1].network='lan'
-		set wireless.@wifi-iface[-1].mode='ap'
-		set wireless.@wifi-iface[-1].ssid='chawrt-2.4G'
-		set wireless.@wifi-iface[-1].encryption='none'
-		rename wireless.@wifi-iface[-1]='wifnet0'
-		add wireless wifi-iface
-		set wireless.@wifi-iface[-1].device='radio1'
-		set wireless.@wifi-iface[-1].network='lan'
-		set wireless.@wifi-iface[-1].mode='ap'
-		set wireless.@wifi-iface[-1].ssid='chawrt-5G'
-		set wireless.@wifi-iface[-1].encryption='none'
-		rename wireless.@wifi-iface[-1]='wifnet1'
-		set wireless.radio0.disabled='0'
-		set wireless.radio1.disabled='0'
-		commit wireless
+	uci -q delete wireless.default_radio0
+	uci -q delete wireless.default_radio1
+
+	if uci -q get wireless.radio0 >/dev/null 2>&1; then
+		uci -q batch <<-EOF
+			add wireless wifi-iface
+			set wireless.@wifi-iface[-1].device='radio0'
+			set wireless.@wifi-iface[-1].network='lan'
+			set wireless.@wifi-iface[-1].mode='ap'
+			set wireless.@wifi-iface[-1].ssid='chawrt-2.4G'
+			set wireless.@wifi-iface[-1].encryption='none'
+			rename wireless.@wifi-iface[-1]='wifnet0'
+			set wireless.radio0.disabled='0'
 EOF
+	fi
+
+	if uci -q get wireless.radio1 >/dev/null 2>&1; then
+		uci -q batch <<-EOF
+			add wireless wifi-iface
+			set wireless.@wifi-iface[-1].device='radio1'
+			set wireless.@wifi-iface[-1].network='lan'
+			set wireless.@wifi-iface[-1].mode='ap'
+			set wireless.@wifi-iface[-1].ssid='chawrt-5G'
+			set wireless.@wifi-iface[-1].encryption='none'
+			rename wireless.@wifi-iface[-1]='wifnet1'
+			set wireless.radio1.disabled='0'
+EOF
+	fi
+
+	uci -q commit wireless
 	wifi reload
 }
 

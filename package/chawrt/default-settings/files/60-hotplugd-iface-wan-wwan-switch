@@ -11,16 +11,16 @@ log_message() {
 }
 
 get_wireless_config() {
-    uci_output=$(uci show wireless)
+    uci_output=$(uci -q show wireless)
     if [ -z "$uci_output" ]; then
         log_message "Wireless configuration not found"
-        exit 1
+        return 1
     fi
     echo "$uci_output"
 }
 
 is_apfree_wifidog_installed() {
-    [ -n "$(opkg list-installed | grep apfree-wifidog)" ] && return 0 || return 1
+    [ -x /usr/bin/wifidogx ] && return 0 || return 1
 }
 
 get_wwan_interface_name() {
@@ -46,11 +46,13 @@ update_wifidogx_interface() {
     log_message "Updating wifidogx configuration with external interface $interface"
     uci set wifidogx.common.external_interface="$interface"
     uci commit wifidogx
+    /etc/init.d/wifidogx reload
 }
 
 set_wireless_client_state() {
     local state="$1"
-    local uci_output=$(get_wireless_config)
+    local uci_output
+    uci_output=$(get_wireless_config) || return 0
     
     log_message "Wireless STA client interface state: $state"
 

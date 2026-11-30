@@ -299,8 +299,10 @@ case "$board" in
 		;;
 	
 	clawwifi,m3000-v1)
-		addr=$(cat /sys/class/net/eth0/address)
-		[ "$PHYNBR" = "0" ] && macaddr_add $addr 1 > /sys${DEVPATH}/macaddress
-		[ "$PHYNBR" = "1" ] && macaddr_add $addr 2 > /sys${DEVPATH}/macaddress
+		addr=$(mtd_get_mac_binary "Factory" 0x4)
+		if [ -n "$addr" ]; then
+			[ "$PHYNBR" = "0" ] && macaddr_add "$addr" 1 > /sys${DEVPATH}/macaddress
+			[ "$PHYNBR" = "1" ] && macaddr_add "$addr" 2 > /sys${DEVPATH}/macaddress
+		fi
 		;;
 esac
