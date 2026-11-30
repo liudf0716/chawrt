@@ -1,159 +1,185 @@
-#!/bin/bash
+#!/bin/sh
 
-# Function to extract a variable's value from the Makefile
-extract_var() {
-    local var_name="$1"
-    local makefile_path="$2"
-    grep -E "^${var_name}([ \t]*:?=)[ \t]*" "$makefile_path" | head -n1 | sed -E "s/^${var_name}([ \t]*:?=)[ \t]*//"
-}
-
-# Exit immediately if a command exits with a non-zero status
 set -e
+unset CDPATH
 
-# Define default packages to update when no arguments are provided
-DEFAULT_PACKAGES=(
-    "package/feeds/packages/xfrpc/Makefile"
-    "package/feeds/packages/apfree-wifidog/Makefile"
-    "package/feeds/packages/kcptun/Makefile"
-)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TOPDIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# Function to display usage information
-usage() {
-    echo "Usage: $0 [/path/to/Makefile]"
-    echo "  - If no Makefile is specified, the script will update hash values for default packages"
-    echo "  - If a Makefile path is provided, the script will update only that package"
-    exit 1
+ACTIVE_BACKUP=""
+ACTIVE_TARGET=""
+
+cleanup_backup() {
+    if [ -n "$ACTIVE_BACKUP" ] && [ -f "$ACTIVE_BACKUP" ] && [ -n "$ACTIVE_TARGET" ]; then
+        mv -f "$ACTIVE_BACKUP" "$ACTIVE_TARGET" 2>/dev/null || true
+    fi
+    ACTIVE_BACKUP=""
+    ACTIVE_TARGET=""
 }
 
-# Function to update a single Makefile's hash
+trap cleanup_backup INT TERM HUP EXIT
+
+# Extract a variable value from a Makefile
+extract_var() {
+    var_name="$1"
+    makefile_path="$2"
+    grep -E "^[[:space:]]*${var_name}([[:space:]]*[:?]?=)[[:space:]]*" "$makefile_path" 2>/dev/null \
+        | head -n1 \
+        | sed -E "s/^[[:space:]]*${var_name}([[:space:]]*[:?]?=)[[:space:]]*//; s/[[:space:]]+$//" || true
+}
+
+# Default ChaWRT packages to update when no arguments are provided
+DEFAULT_PACKAGES="
+package/feeds/packages/xfrpc/Makefile
+package/feeds/packages/apfree-wifidog/Makefile
+package/feeds/packages/xkcptun/Makefile
+package/feeds/packages/xdns-bpf/Makefile
+"
+
+usage() {
+    code="${1:-1}"
+    echo "Usage: $0 [/path/to/Makefile]"
+    echo "  - If no Makefile is specified, updates hashes for default ChaWRT packages"
+    echo "  - Supports both tarball (PKG_HASH) and git (PKG_MIRROR_HASH) packages via OpenWrt FIXUP=1"
+    exit "$code"
+}
+
+resolve_real_file() {
+    target_file="$1"
+    if command -v readlink >/dev/null 2>&1; then
+        resolved=$(readlink -f "$target_file" 2>/dev/null || true)
+        if [ -n "$resolved" ]; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+    fi
+    phys_dir="$(cd -P "$(dirname "$target_file")" && pwd)"
+    printf '%s/%s\n' "$phys_dir" "$(basename "$target_file")"
+}
+
 update_pkg_hash() {
-    local MAKEFILE_PATH="$1"
+    makefile_path="$1"
     echo "=============================================="
-    echo "Processing Makefile: $MAKEFILE_PATH"
-    
-    # Check if the provided Makefile exists
-    if [ ! -f "$MAKEFILE_PATH" ]; then
-        echo "Error: Makefile not found at '$MAKEFILE_PATH'. Skipping."
-        return 1
-    fi
-    
+    echo "Processing Makefile: $makefile_path"
 
-    # Extract necessary variables from the Makefile
-    PKG_NAME=$(extract_var "PKG_NAME" "$MAKEFILE_PATH")
-    PKG_VERSION=$(extract_var "PKG_VERSION" "$MAKEFILE_PATH")
-    PKG_SOURCE_URL=$(extract_var "PKG_SOURCE_URL" "$MAKEFILE_PATH")
-    PKG_SOURCE=$(extract_var "PKG_SOURCE" "$MAKEFILE_PATH")
-    PKG_HASH=$(extract_var "PKG_HASH" "$MAKEFILE_PATH")
-
-    # Validate extracted variables
-    if [ -z "$PKG_NAME" ] || [ -z "$PKG_VERSION" ] || [ -z "$PKG_SOURCE_URL" ] || [ -z "$PKG_SOURCE" ] || [ -z "$PKG_HASH" ]; then
-        echo "Error: Failed to extract one or more required variables (PKG_NAME, PKG_VERSION, PKG_SOURCE_URL, PKG_SOURCE, PKG_HASH) from Makefile."
+    if [ -z "$makefile_path" ]; then
+        echo "Error: Makefile path is empty."
         return 1
     fi
 
-    echo "Package: $PKG_NAME, Version: $PKG_VERSION"
-
-    # Resolve PKG_SOURCE by replacing variables
-    PKG_SOURCE_RESOLVED=$(echo "$PKG_SOURCE" \
-        | sed "s|\$(PKG_NAME)|$PKG_NAME|g" \
-        | sed "s|\$(PKG_VERSION)|$PKG_VERSION|g" \
-        | sed "s|\${PKG_NAME}|$PKG_NAME|g" \
-        | sed "s|\${PKG_VERSION}|$PKG_VERSION|g")
-
-    # Construct the full download URL by replacing variables in PKG_SOURCE_URL
-    DOWNLOAD_URL=$(echo "$PKG_SOURCE_URL" \
-        | sed "s|\$(PKG_NAME)|$PKG_NAME|g" \
-        | sed "s|\$(PKG_VERSION)|$PKG_VERSION|g" \
-        | sed "s|\${PKG_NAME}|$PKG_NAME|g" \
-        | sed "s|\${PKG_VERSION}|$PKG_VERSION|g")
-
-    echo "Constructed Download URL: $DOWNLOAD_URL"
-
-    # Create the dl directory if it doesn't exist
-    DL_DIR="./dl"
-    mkdir -p "$DL_DIR"
-
-    # Define the path to the downloaded file
-    DOWNLOAD_PATH="$DL_DIR/$PKG_SOURCE_RESOLVED"
-
-    # Remove the existing file if it exists
-    if [ -f "$DOWNLOAD_PATH" ]; then
-        echo "Removing existing file: $DOWNLOAD_PATH"
-        rm -f "$DOWNLOAD_PATH"
+    if [ ! -f "$makefile_path" ]; then
+        if [ -f "${TOPDIR}/${makefile_path}" ]; then
+            makefile_path="${TOPDIR}/${makefile_path}"
+        else
+            echo "Error: Makefile not found at '$makefile_path'. Skipping."
+            return 1
+        fi
     fi
 
-    # Download the source tarball
-    echo "Downloading source tarball..."
-    wget -q -O "$DOWNLOAD_PATH" "$DOWNLOAD_URL" || {
-        echo "Error: Failed to download from '$DOWNLOAD_URL'."
+    abs_dir="$(cd "$(dirname "$makefile_path")" && pwd)"
+    makefile_path="${abs_dir}/$(basename "$makefile_path")"
+    real_makefile="$(resolve_real_file "$makefile_path")"
+
+    pkg_name=$(extract_var "PKG_NAME" "$real_makefile")
+    pkg_dir_name="$(basename "$abs_dir")"
+    pkg_rel="${makefile_path#"$TOPDIR"/}"
+    pkg_rel="${pkg_rel#./}"
+    pkg_rel="${pkg_rel%/Makefile}"
+
+    pkg_target=""
+    case "$pkg_rel" in
+        package/*)
+            pkg_target="$pkg_rel"
+            ;;
+        *)
+            if [ -z "$pkg_name" ]; then
+                echo "Error: Failed to extract PKG_NAME from '$makefile_path'."
+                return 1
+            fi
+            for feed_cand in \
+                "${TOPDIR}"/package/feeds/*/"${pkg_dir_name}" \
+                "${TOPDIR}"/package/*/"${pkg_dir_name}" \
+                "${TOPDIR}"/package/*/*/"${pkg_dir_name}"; do
+                if [ -f "${feed_cand}/Makefile" ]; then
+                    pkg_target="${feed_cand#"$TOPDIR"/}"
+                    break
+                fi
+            done
+            if [ -z "$pkg_target" ]; then
+                if [ -n "$pkg_dir_name" ] && [ "$pkg_dir_name" != "." ]; then
+                    pkg_target="package/${pkg_dir_name}"
+                else
+                    pkg_target="package/${pkg_name}"
+                fi
+            fi
+            ;;
+    esac
+
+    has_hash_var=0
+    if grep -Eq '^[[:space:]]*(PKG_HASH|PKG_MIRROR_HASH)[[:space:]]*[:?]?=[^$]*$' "$real_makefile"; then
+        has_hash_var=1
+        ACTIVE_TARGET="$real_makefile"
+        ACTIVE_BACKUP="${real_makefile}.hashbak.$$"
+        cp -p "$real_makefile" "$ACTIVE_BACKUP"
+        awk '
+            /^[[:space:]]*(PKG_HASH|PKG_MIRROR_HASH)[[:space:]]*[:?]?=/ && $0 !~ /\$/ {
+                sub(/[[:space:]]*[:?]?=.*/, ":=skip")
+            }
+            { print }
+        ' "$ACTIVE_BACKUP" > "${real_makefile}.hashtmp.$$"
+        mv -f "${real_makefile}.hashtmp.$$" "$real_makefile"
+    fi
+
+    echo "Package: ${pkg_name:-$pkg_target} (target: $pkg_target)"
+    if ! make -C "$TOPDIR" "${pkg_target}/download" "${pkg_target}/check" FIXUP=1; then
+        echo "Error: Failed to download/fixup hash for '$pkg_target'."
+        cleanup_backup
         return 1
-    }
-
-    # Verify that the download was successful
-    if [ ! -f "$DOWNLOAD_PATH" ]; then
-        echo "Error: Failed to download the source tarball from '$DOWNLOAD_URL'."
-        return 1
     fi
 
-    # Compute the SHA256 checksum
-    echo "Computing SHA256 checksum..."
-    NEW_HASH=$(sha256sum "$DOWNLOAD_PATH" | awk '{print $1}')
-
-    echo "Current Hash: $PKG_HASH"
-    echo "Computed Hash: $NEW_HASH"
-
-    # Update the PKG_HASH in the Makefile if it is incorrect
-    if [ "$NEW_HASH" != "$PKG_HASH" ]; then
-        echo "Updating PKG_HASH in the Makefile..."
-
-        # Use sed to replace the PKG_HASH line
-        # This assumes PKG_HASH is defined as 'PKG_HASH:=<hash>'
-        sed -i "s/^PKG_HASH:=.*/PKG_HASH:=${NEW_HASH}/" "$MAKEFILE_PATH"
-        echo "PKG_HASH has been updated to: $NEW_HASH"
-    else
-        echo "PKG_HASH is already correct. No update needed."
+    if [ "$has_hash_var" -eq 1 ]; then
+        if grep -Eq '^[[:space:]]*(PKG_HASH|PKG_MIRROR_HASH)[[:space:]]*:?=[[:space:]]*skip([[:space:]]|$)' "$real_makefile" || \
+           ! grep -Eq '^[[:space:]]*(PKG_HASH|PKG_MIRROR_HASH)[[:space:]]*:?=[[:space:]]*[0-9a-fA-F]{64}([[:space:]]|$)' "$real_makefile"; then
+            echo "Error: FIXUP=1 did not populate a valid SHA256 hash in '$makefile_path'."
+            cleanup_backup
+            return 1
+        fi
+        rm -f "$ACTIVE_BACKUP"
+        ACTIVE_BACKUP=""
+        ACTIVE_TARGET=""
     fi
-    
-    echo "Makefile update completed."
+
+    echo "Makefile hash check/fixup completed."
     return 0
 }
 
-# Process arguments and determine which Makefiles to update
 if [ "$#" -eq 0 ]; then
-    # No arguments provided, use default packages
-    echo "No Makefile specified, updating default packages..."
-    
-    # Array to track any failed updates
-    FAILED_UPDATES=()
-    
-    # Process each default package
-    for MAKEFILE in "${DEFAULT_PACKAGES[@]}"; do
-        if ! update_pkg_hash "$MAKEFILE"; then
-            FAILED_UPDATES+=("$MAKEFILE")
+    echo "No Makefile specified, updating default ChaWRT packages..."
+    failed_updates=""
+
+    for makefile in $DEFAULT_PACKAGES; do
+        if ! update_pkg_hash "$makefile"; then
+            failed_updates="${failed_updates}  - ${makefile}
+"
         fi
     done
-    
-    # Report any failures
-    if [ ${#FAILED_UPDATES[@]} -gt 0 ]; then
+
+    if [ -n "$failed_updates" ]; then
         echo "=============================================="
         echo "WARNING: The following packages failed to update:"
-        for FAILED in "${FAILED_UPDATES[@]}"; do
-            echo "  - $FAILED"
-        done
+        printf '%s' "$failed_updates"
         exit 1
     fi
-    
+
     echo "=============================================="
     echo "All package hash updates completed successfully."
-    
 elif [ "$#" -eq 1 ]; then
-    if [ "$1" == "-h" ] || [ "$1" == "--help" ]; then
-        usage
+    if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+        usage 0
     fi
-    
-    MAKEFILE_PATH="$1"
-    update_pkg_hash "$MAKEFILE_PATH" || exit 1
+
+    update_pkg_hash "$1" || exit 1
 else
     echo "Error: Too many arguments provided."
-    usage
+    usage 1
 fi
