@@ -493,8 +493,17 @@ endef
 # @param 2: If set, recurse into subdirectories.
 ##
 define sha256sums
-	if [ -d "$(1)" ]; then (cd "$(1)" && find . $(if $(2),,-maxdepth 1) -type f -not -name 'sha256sums' -printf "%P\n" | sort | \
-		xargs -r $(MKHASH) -n sha256 | sed -ne 's!^\(.*\) \(.*\)$$!\1 *\2!p' > sha256sums); fi
+	if [ -d "$(1)" ]; then \
+		(cd "$(1)" && \
+			rm -f sha256sums.list sha256sums.raw sha256sums.tmp && \
+			$(FIND) . $(if $(2),,-maxdepth 1) -type f -not -name 'sha256sums' -not -name 'sha256sums.list' -not -name 'sha256sums.raw' -not -name 'sha256sums.tmp' -printf "%P\0" > sha256sums.list && \
+			$(XARGS) -0 $(MKHASH) -n sha256 < sha256sums.list > sha256sums.raw && \
+			sed -ne 's!^\([^ ]*\) \(.*\)$$!\1 *\2!p' sha256sums.raw > sha256sums.list && \
+			LC_ALL=C sort -k 1.67 sha256sums.list > sha256sums.tmp && \
+			rm -f sha256sums.list sha256sums.raw && \
+			mv -f sha256sums.tmp sha256sums) || \
+		{ rm -f "$(1)/sha256sums.list" "$(1)/sha256sums.raw" "$(1)/sha256sums.tmp"; exit 1; }; \
+	fi
 endef
 
 ##@

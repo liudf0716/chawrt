@@ -60,35 +60,6 @@ configure_uhttpd() {
 EOF
 }
 
-# Configure firewall settings
-configure_firewall() {
-	# Add rules to allow SSH and HTTP(s) from WAN
-	uci -q batch <<-EOF
-		add firewall rule
-		set firewall.@rule[-1].name="Allow-SSH"
-		set firewall.@rule[-1].src="wan"
-		set firewall.@rule[-1].proto="tcp"
-		set firewall.@rule[-1].dest_port="22"
-		set firewall.@rule[-1].target="ACCEPT"
-		
-		add firewall rule
-		set firewall.@rule[-1].name="Allow-HTTP"
-		set firewall.@rule[-1].src="wan"
-		set firewall.@rule[-1].proto="tcp"
-		set firewall.@rule[-1].dest_port="80"
-		set firewall.@rule[-1].target="ACCEPT"
-
-		add firewall rule
-		set firewall.@rule[-1].name="Allow-HTTPS"
-		set firewall.@rule[-1].src="wan"
-		set firewall.@rule[-1].proto="tcp"
-		set firewall.@rule[-1].dest_port="443"
-		set firewall.@rule[-1].target="ACCEPT"
-		
-		commit firewall
-EOF
-}
-
 # Configure network settings
 configure_network() {
 	uci -q batch <<-EOF
@@ -98,49 +69,87 @@ configure_network() {
 EOF
 }
 
-# Configure shinit settings
-configure_shinit() {
-	# add alias to /etc/shinit for common commands
-	[ -f /etc/shinit ] && {
-		echo "alias fopkg=opkg --force-reinstall " >> /etc/shinit
-	}
-}
-
-# Add wifi ssid 
+# Add wifi ssid
 add_wifi_ssid() {
 	[ -f /etc/config/wireless ] || return
+	[ -r /lib/functions.sh ] && . /lib/functions.sh
+	command -v config_load >/dev/null 2>&1 || return
 
-	uci -q delete wireless.default_radio0
-	uci -q delete wireless.default_radio1
+	local configured=0
 
-	if uci -q get wireless.radio0 >/dev/null 2>&1; then
+	delete_default_wifi_iface() {
+		local sec="$1"
+		case "$sec" in
+			default_radio*)
+				uci -q delete "wireless.${sec}"
+				;;
+		esac
+	}
+
+	configure_radio_iface() {
+		local radio="$1"
+		local idx band hwmode ssid enc ifname
+
+		case "$radio" in
+			radio*)
+				idx="${radio#radio}"
+				case "$idx" in
+					''|*[!0-9]*) return ;;
+				esac
+				;;
+			*) return ;;
+		esac
+
+		uci -q delete "wireless.default_${radio}"
+		band=$(uci -q get "wireless.${radio}.band")
+		hwmode=$(uci -q get "wireless.${radio}.hwmode")
+		enc="none"
+		case "$band" in
+			5g) ssid="chawrt-5G" ;;
+			6g)
+				ssid="chawrt-6G"
+				enc="owe"
+				;;
+			60g) ssid="chawrt-60G" ;;
+			2g) ssid="chawrt-2.4G" ;;
+			*)
+				case "$hwmode" in
+					11ad*) ssid="chawrt-60G" ;;
+					11a*) ssid="chawrt-5G" ;;
+					11b*|11g*) ssid="chawrt-2.4G" ;;
+					*)
+						if [ "$idx" = "0" ]; then
+							ssid="chawrt-2.4G"
+						else
+							ssid="chawrt-5G"
+						fi
+						;;
+				esac
+				;;
+		esac
+		ifname="wifnet${idx}"
+
 		uci -q batch <<-EOF
-			add wireless wifi-iface
-			set wireless.@wifi-iface[-1].device='radio0'
-			set wireless.@wifi-iface[-1].network='lan'
-			set wireless.@wifi-iface[-1].mode='ap'
-			set wireless.@wifi-iface[-1].ssid='chawrt-2.4G'
-			set wireless.@wifi-iface[-1].encryption='none'
-			rename wireless.@wifi-iface[-1]='wifnet0'
-			set wireless.radio0.disabled='0'
+			delete wireless.${ifname}
+			set wireless.${ifname}=wifi-iface
+			set wireless.${ifname}.device='${radio}'
+			set wireless.${ifname}.network='lan'
+			set wireless.${ifname}.mode='ap'
+			set wireless.${ifname}.ssid='${ssid}'
+			set wireless.${ifname}.encryption='${enc}'
+			set wireless.${radio}.disabled='0'
 EOF
-	fi
+		configured=1
+	}
 
-	if uci -q get wireless.radio1 >/dev/null 2>&1; then
-		uci -q batch <<-EOF
-			add wireless wifi-iface
-			set wireless.@wifi-iface[-1].device='radio1'
-			set wireless.@wifi-iface[-1].network='lan'
-			set wireless.@wifi-iface[-1].mode='ap'
-			set wireless.@wifi-iface[-1].ssid='chawrt-5G'
-			set wireless.@wifi-iface[-1].encryption='none'
-			rename wireless.@wifi-iface[-1]='wifnet1'
-			set wireless.radio1.disabled='0'
-EOF
-	fi
+	config_load wireless
+	config_foreach delete_default_wifi_iface wifi-iface
+	config_foreach configure_radio_iface wifi-device
 
 	uci -q commit wireless
-	wifi reload
+	if [ "$configured" -eq 1 ]; then
+		command -v wifi >/dev/null 2>&1 && wifi reload >/dev/null 2>&1 || true
+	fi
 }
 
 # Configure banner
@@ -167,11 +176,6 @@ main() {
 	# Configure network settings
 	if [ "$(uci -q get network.lan.proto)" = "static" ]; then
 		configure_network
-	fi
-
-	# Check WAN protocol and configure firewall
-	if [ "$(uci -q get network.wan.proto)" = "dhcp" ]; then
-		configure_firewall
 	fi
 
 	# Configure rpcd settings
