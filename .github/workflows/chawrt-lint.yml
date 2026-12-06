@@ -1,0 +1,35 @@
+name: ChaWRT Rules & Script Checks
+
+on:
+  pull_request:
+  push:
+    branches:
+      - '25.12'
+      - 'fix/**'
+      - 'main'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Lint ChaWRT Rules & Test Core Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Install ShellCheck
+        run: |
+          command -v shellcheck >/dev/null 2>&1 || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          }
+
+      - name: Run ChaWRT rule linter & script unit tests
+        run: |
+          chmod +x scripts/lint-chawrt-rules.py scripts/test-chawrt-scripts.sh
+          ./scripts/test-chawrt-scripts.sh
