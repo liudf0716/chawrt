@@ -1,0 +1,24 @@
+From: Dionysia Anthropeia Pyrrou <280879495+AlcoholfreeD@users.noreply.github.com>
+Subject: [PATCH] ubus: set UH_UBUS_MAX_POST_SIZE to 256 KiB
+
+Set the pre-auth ubus HTTP POST body limit to 256 KiB (262144 bytes)
+so moderate JSON-RPC payloads succeed while avoiding 1 MiB pre-auth
+memory exhaustion on 256 MiB routers and matching ubusd limits. Large
+AI chat payloads should use /cgi-bin/clawwrt-stream.
+
+Signed-off-by: Dionysia Anthropeia Pyrrou <280879495+AlcoholfreeD@users.noreply.github.com>
+---
+ ubus.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/ubus.c
++++ b/ubus.c
+@@ -35,6 +35,7 @@ static struct ubus_context *ctx;
+ static struct blob_buf buf;
+ 
+-#define UH_UBUS_MAX_POST_SIZE	65536
++/* Allow larger JSON-RPC payloads while bounding pre-auth buffering. */
++#define UH_UBUS_MAX_POST_SIZE	262144
+ #define UH_UBUS_DEFAULT_SID	"00000000000000000000000000000000"
+ 
+ /* libubox blob attributes carry a 24 bit length field, so a single blob can
