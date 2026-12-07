@@ -6,11 +6,11 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 TOPDIR="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
 export PATH="/home/Dionysia/.local/bin:${PATH}"
 
-echo "[1/4] Running lint-chawrt-rules.py (tree invariants + built-in rule self-tests)..."
+echo "[1/5] Running lint-chawrt-rules.py (tree invariants + built-in rule self-tests)..."
 python3 "${TOPDIR}/scripts/lint-chawrt-rules.py" --repo "${TOPDIR}"
 python3 "${TOPDIR}/scripts/lint-chawrt-rules.py" --self-test
 
-echo "[2/4] Syntax-checking (sh -n) and ShellChecking ChaWRT scripts..."
+echo "[2/5] Syntax-checking (sh -n) and ShellChecking ChaWRT scripts..."
 CHAWRT_SH_FILES="
 ${TOPDIR}/scripts/update-pkg-hash.sh
 ${TOPDIR}/scripts/test-chawrt-scripts.sh
@@ -32,7 +32,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 	shellcheck -s dash -e SC1091,SC2329,SC2034,SC2153 $CHAWRT_SH_FILES
 fi
 
-echo "[3/4] Running sandboxed behavioral unit tests on ChaWRT scripts..."
+echo "[3/5] Running sandboxed behavioral unit tests on ChaWRT scripts..."
 TMP="$(mktemp -d /tmp/chawrt_script_tests_XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -172,6 +172,13 @@ INTERFACE="wan" ACTION="ifup" DEVICE="eth1" MOCK_WAN_IP="192.168.255.99" \
 	UCI_STATE_FILE="$TMP/uci70_wrap.state" PATH="$TMP/bin:$PATH" sh "$TMP/run_70.sh"
 grep -Fq 'network.lan.ipaddr=192.168.0.1' "$TMP/uci70_wrap.state"
 
+# Conflicting /8 in 10.0.0.0/8 MUST clamp netmask to 255.255.0.0 (/16) on 192.168.* (INV-CHW-04)
+printf 'network.wan.proto=dhcp\nnetwork.lan.proto=static\nnetwork.lan.ipaddr=10.0.0.1\nnetwork.lan.netmask=255.0.0.0\n' > "$TMP/uci70_clamp8.state"
+INTERFACE="wan" ACTION="ifup" DEVICE="eth1" MOCK_WAN_IP="10.20.30.40" \
+	UCI_STATE_FILE="$TMP/uci70_clamp8.state" PATH="$TMP/bin:$PATH" sh "$TMP/run_70.sh"
+grep -Fq 'network.lan.ipaddr=192.168.0.1' "$TMP/uci70_clamp8.state"
+grep -Fq 'network.lan.netmask=255.255.0.0' "$TMP/uci70_clamp8.state"
+
 # Test F: 80-in500-in500r-5g-settings dynamically locates wan zone at @zone[2]
 mkdir -p "$TMP/root80/etc/config" "$TMP/root80/lib"
 touch "$TMP/root80/etc/config/network" "$TMP/root80/etc/config/firewall"
@@ -222,4 +229,7 @@ grep -Fq "wireless.wifinet9.disabled=1" "$TMP/uci60.state"
 grep -Fq "wifidogx.common.external_interface=wan" "$TMP/uci60.state"
 grep -Fq "WIFIDOGX_INIT:reload" "$TMP/uci60.state"
 
-echo "[4/4] All ChaWRT script lint & behavioral tests PASSED."
+echo "[4/5] Running property-based tests (test_chawrt_props.py)..."
+python3 "${TOPDIR}/scripts/test_chawrt_props.py"
+
+echo "[5/5] All ChaWRT script lint, unit & property tests PASSED."

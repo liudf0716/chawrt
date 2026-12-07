@@ -109,6 +109,62 @@ EOF
     return 0
 }
 
+netmask_to_prefix() {
+    local mask="$1"
+    local o1 o2 o3 o4 oct prefix=0
+    is_valid_netmask "$mask" || return 1
+    IFS=. read -r o1 o2 o3 o4 <<EOF
+$mask
+EOF
+    for oct in "$o1" "$o2" "$o3" "$o4"; do
+        case "$oct" in
+            255) prefix=$((prefix + 8)) ;;
+            254) prefix=$((prefix + 7)) ;;
+            252) prefix=$((prefix + 6)) ;;
+            248) prefix=$((prefix + 5)) ;;
+            240) prefix=$((prefix + 4)) ;;
+            224) prefix=$((prefix + 3)) ;;
+            192) prefix=$((prefix + 2)) ;;
+            128) prefix=$((prefix + 1)) ;;
+            0) ;;
+            *) return 1 ;;
+        esac
+    done
+    printf '%s\n' "$prefix"
+}
+
+clamp_rfc1918_netmask() {
+    local ip="$1"
+    local mask="$2"
+    local o1 o2 o3 o4 m1 m2 m3 m4
+
+    IFS=. read -r o1 o2 o3 o4 <<EOF
+$ip
+EOF
+    IFS=. read -r m1 m2 m3 m4 <<EOF
+$mask
+EOF
+
+    if [ "$o1" -eq 192 ] && [ "$o2" -eq 168 ]; then
+        if [ "$m1" -lt 255 ] || [ "$m2" -lt 255 ]; then
+            printf '255.255.0.0\n'
+            return 0
+        fi
+    elif [ "$o1" -eq 172 ] && [ "$o2" -ge 16 ] && [ "$o2" -le 31 ]; then
+        if [ "$m1" -lt 255 ] || [ "$m2" -lt 240 ]; then
+            printf '255.240.0.0\n'
+            return 0
+        fi
+    elif [ "$o1" -eq 10 ]; then
+        if [ "$m1" -lt 255 ]; then
+            printf '255.0.0.0\n'
+            return 0
+        fi
+    fi
+
+    printf '%s\n' "$mask"
+}
+
 calculate_network_address() {
     local ip="$1"
     local mask="$2"
@@ -248,7 +304,8 @@ if [ -z "$wwan_ipv4" ] && command -v ifconfig >/dev/null 2>&1; then
 fi
 
 lan_ip_raw=$(uci -q get network.lan.ipaddr)
-lan_ipv4_mask=$(uci -q get network.lan.netmask)
+lan_uci_netmask=$(uci -q get network.lan.netmask)
+lan_ipv4_mask="$lan_uci_netmask"
 lan_use_cidr=0
 lan_cidr_prefix=""
 case "$lan_ip_raw" in
@@ -288,9 +345,17 @@ fi
 
 log_message "WWAN and LAN subnets conflict detected"
 new_lan_ipv4_network=$(next_lan_ipv4 "$lan_ipv4" "$lan_ipv4_mask")
-if [ "$(calculate_network_address "$new_lan_ipv4_network" "$lan_ipv4_mask")" = "$wwan_ipv4_network" ]; then
+new_lan_ipv4_mask=$(clamp_rfc1918_netmask "$new_lan_ipv4_network" "$lan_ipv4_mask")
+new_wwan_ipv4_network=$(calculate_network_address "$wwan_ipv4" "$new_lan_ipv4_mask")
+if [ "$(calculate_network_address "$new_lan_ipv4_network" "$new_lan_ipv4_mask")" = "$new_wwan_ipv4_network" ]; then
     log_message "Unable to find non-conflicting LAN subnet for $lan_ipv4/$lan_ipv4_mask"
     exit 0
+fi
+if [ "$new_lan_ipv4_mask" != "$lan_ipv4_mask" ]; then
+    lan_ipv4_mask="$new_lan_ipv4_mask"
+    if [ "$lan_use_cidr" -eq 1 ]; then
+        lan_cidr_prefix=$(netmask_to_prefix "$lan_ipv4_mask") || exit 1
+    fi
 fi
 if [ "$lan_use_cidr" -eq 1 ]; then
     new_lan_uci="${new_lan_ipv4_network}/${lan_cidr_prefix}"
@@ -301,8 +366,13 @@ fi
 log_message "Bringing down WWAN interface"
 ip link set dev "$DEVICE" down 2>/dev/null || ip link set "$DEVICE" down 2>/dev/null || ifconfig "$DEVICE" down 2>/dev/null || true
 
-log_message "Changing LAN IP to $new_lan_uci"
+log_message "Changing LAN IP to $new_lan_uci (netmask $lan_ipv4_mask)"
 uci set network.lan.ipaddr="$new_lan_uci"
+if [ "$lan_use_cidr" -eq 0 ] || [ -n "$lan_uci_netmask" ]; then
+    if [ "$lan_ipv4_mask" != "$lan_uci_netmask" ]; then
+        uci set network.lan.netmask="$lan_ipv4_mask"
+    fi
+fi
 uci commit network
 
 log_message "Restarting network service"

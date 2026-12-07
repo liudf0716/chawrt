@@ -29,7 +29,7 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           }
 
-      - name: Run ChaWRT rule linter & script unit tests
+      - name: Run ChaWRT rule linter & script unit/property tests
         run: |
-          chmod +x scripts/lint-chawrt-rules.py scripts/test-chawrt-scripts.sh
+          chmod +x scripts/lint-chawrt-rules.py scripts/test-chawrt-scripts.sh scripts/test_chawrt_props.py
           ./scripts/test-chawrt-scripts.sh
